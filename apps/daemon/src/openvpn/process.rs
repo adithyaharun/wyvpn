@@ -286,7 +286,6 @@ async fn forward_output<R: AsyncRead + Unpin>(stream: R, events: mpsc::Sender<Tu
     let mut lines = LineReader::new(stream);
     while let Ok(Some(line)) = lines.next_line().await {
         let line = line.trim_end();
-        tracing::debug!(target: "wyvpnd::openvpn", "{}", crate::log::redact(line));
         let _ = events.send(TunnelEvent::Log(line.to_owned())).await;
     }
 }
@@ -445,7 +444,7 @@ fn build_command(
         "--management-query-passwords",
     ]);
     if with_credentials {
-        command.arg("--auth-user-pass");
+        command.args(["--auth-user-pass", "--auth-nocache"]);
     }
     command.args(endpoint.args());
 
@@ -568,8 +567,10 @@ mod tests {
         let program = Path::new("/usr/sbin/openvpn");
         let without = build_command(program, &runtime, &endpoint, None, false).unwrap();
         assert!(!args_of(&without).contains(&"--auth-user-pass".to_owned()));
+        assert!(!args_of(&without).contains(&"--auth-nocache".to_owned()));
         let with = build_command(program, &runtime, &endpoint, None, true).unwrap();
         assert!(args_of(&with).contains(&"--auth-user-pass".to_owned()));
+        assert!(args_of(&with).contains(&"--auth-nocache".to_owned()));
     }
 
     #[test]

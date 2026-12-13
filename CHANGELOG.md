@@ -10,10 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The desktop app uses much less memory while it sits in the tray. The window is released when you close it and built again when you open it, so a hidden start at login on macOS drops from about 72 MB to 12 MB. Opening the window can take a fraction of a second longer.
+- The background service keeps its log in daily files: `/Library/Logs/WyVPN` on macOS and `C:\ProgramData\WyVPN\logs` on Windows, for 8 days and at most 64 MB a day. Connection log lines are included, with passwords and tokens removed. Set `WYVPN_LOG_DIR` to use another folder (also on Linux).
+- When the network is gone after a drop, WyVPN waits for it to come back and reconnects at once, instead of starting the tunnel again every few seconds. The status shows "network is unreachable" while it waits.
+- OpenVPN no longer keeps the password in memory after it connects.
 
 ### Fixed
 
 - Opening WyVPN again from Finder, Spotlight, Launchpad or the Dock on macOS shows its window instead of doing nothing.
+- When the tunnel exits, the connection log gives OpenVPN's reason, for example `tunnel process exited (network-unreachable)`, instead of only an exit status.
 
 ## [0.1.3] - 2026-10-21
 

@@ -8,6 +8,7 @@ mod hook;
 mod launcher;
 mod listener;
 mod log;
+mod logging;
 mod openvpn;
 mod server;
 #[cfg(windows)]
@@ -102,7 +103,7 @@ fn main() -> anyhow::Result<()> {
         hook::run();
         return Ok(());
     }
-    init_logging();
+    let _log_guard = logging::init(log_filter);
     if let Some(Command::Service) = args.command {
         #[cfg(windows)]
         return service::run(args);
@@ -117,12 +118,6 @@ fn main() -> anyhow::Result<()> {
     );
     #[cfg(not(target_os = "macos"))]
     run(args, |_| shutdown_signal(), || {})
-}
-
-fn init_logging() {
-    tracing_subscriber::fmt()
-        .with_env_filter(log_filter())
-        .init();
 }
 
 async fn report_openvpn(path: Option<PathBuf>, data_dir: PathBuf) {

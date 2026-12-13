@@ -14,6 +14,7 @@ const AUTH_REALM: &str = "Auth";
 pub enum TunnelEvent {
     State {
         name: String,
+        reason: Option<String>,
         tunnel_ip: Option<String>,
         remote: Option<String>,
     },
@@ -46,6 +47,7 @@ pub struct Setup {
 pub enum Message {
     State {
         name: String,
+        reason: Option<String>,
         tunnel_ip: Option<String>,
         remote: Option<String>,
     },
@@ -140,6 +142,7 @@ fn parse_state(rest: &str) -> Message {
         return Message::Unknown;
     };
     let field = |index: usize| fields.get(index).and_then(|value| clean_field(value));
+    let reason = field(2);
     let tunnel_ip = field(3);
     let remote = match (field(4), field(5)) {
         (Some(ip), Some(port)) if ip.contains(':') => Some(format!("[{ip}]:{port}")),
@@ -149,6 +152,7 @@ fn parse_state(rest: &str) -> Message {
     };
     Message::State {
         name,
+        reason,
         tunnel_ip,
         remote,
     }
@@ -268,6 +272,7 @@ async fn handle<W: AsyncWrite + Unpin>(
     match message {
         Message::State {
             name,
+            reason,
             tunnel_ip,
             remote,
         } => {
@@ -276,6 +281,7 @@ async fn handle<W: AsyncWrite + Unpin>(
                 events,
                 TunnelEvent::State {
                     name,
+                    reason,
                     tunnel_ip: tunnel_ip.clone(),
                     remote: remote.clone(),
                 },
@@ -415,6 +421,7 @@ mod tests {
             next(&mut h.events).await,
             TunnelEvent::State {
                 name: "AUTH".into(),
+                reason: None,
                 tunnel_ip: None,
                 remote: None
             }
@@ -423,6 +430,7 @@ mod tests {
             next(&mut h.events).await,
             TunnelEvent::State {
                 name: "CONNECTED".into(),
+                reason: Some("SUCCESS".into()),
                 tunnel_ip: Some("10.8.0.2".into()),
                 remote: Some("203.0.113.5:1194".into())
             }
@@ -480,6 +488,19 @@ mod tests {
     }
 
     #[test]
+    fn exiting_state_carries_its_reason() {
+        assert_eq!(
+            parse_line(">STATE:1796542641,EXITING,network-unreachable,,,,,"),
+            Message::State {
+                name: "EXITING".into(),
+                reason: Some("network-unreachable".into()),
+                tunnel_ip: None,
+                remote: None
+            }
+        );
+    }
+
+    #[test]
     fn quoting_escapes_backslash_and_quote() {
         assert_eq!(quote("plain"), r#""plain""#);
         assert_eq!(quote(r#"a"b\c"#), r#""a\"b\\c""#);
@@ -492,6 +513,7 @@ mod tests {
             parse_line(">STATE:1,CONNECTED,SUCCESS,10.8.0.2,2001:db8::1,443,,"),
             Message::State {
                 name: "CONNECTED".into(),
+                reason: Some("SUCCESS".into()),
                 tunnel_ip: Some("10.8.0.2".into()),
                 remote: Some("[2001:db8::1]:443".into())
             }
@@ -500,6 +522,7 @@ mod tests {
             parse_line(">STATE:1,WAIT,,"),
             Message::State {
                 name: "WAIT".into(),
+                reason: None,
                 tunnel_ip: None,
                 remote: None
             }
@@ -524,6 +547,7 @@ mod tests {
             parse_line(">STATE:1,CONNECTED,x,<script>,;rm,99"),
             Message::State {
                 name: "CONNECTED".into(),
+                reason: Some("x".into()),
                 tunnel_ip: None,
                 remote: None
             }

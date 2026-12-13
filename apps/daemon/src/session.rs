@@ -1,4 +1,4 @@
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -37,6 +37,12 @@ const STATS_INTERVAL: Duration = Duration::from_secs(4);
 const CREDENTIALS_TIMEOUT: Duration = Duration::from_secs(120);
 const LAUNCH_GRACE: Duration = Duration::from_secs(5);
 const PROBE_INTERVAL: Duration = Duration::from_secs(5);
+// Documentation addresses: only the route lookup matters, nothing is sent.
+const IPV4_PROBE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 443);
+const IPV6_PROBE: SocketAddr = SocketAddr::new(
+    IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
+    443,
+);
 const NETWORK_MISSES: u8 = 2;
 
 enum Command {
@@ -204,6 +210,7 @@ impl Manager {
             reconnect,
             commands: inbox,
             reconnecting: Arc::clone(&reconnecting),
+            last_endpoint: None,
         };
         held.task = Some(Task {
             reconnecting,
@@ -349,6 +356,11 @@ fn openvpn_request(profile: &Profile, pin: Option<&str>) -> Result<OpenVpnReques
     })
 }
 
+enum Network {
+    Ready,
+    Recovered,
+}
+
 enum Attempt {
     Stopped,
     AuthFailed,
@@ -372,6 +384,7 @@ struct Session {
     reconnect: bool,
     commands: mpsc::UnboundedReceiver<Command>,
     reconnecting: Arc<AtomicBool>,
+    last_endpoint: Option<SocketAddr>,
 }
 
 struct EgressWatch {
@@ -504,22 +517,67 @@ impl Session {
             }
             if std::mem::take(&mut immediate) {
                 self.note("reconnecting now");
-                continue;
-            }
-            let delay = BACKOFF[failures.min(BACKOFF.len() - 1)];
-            failures += 1;
-            self.note(&format!(
-                "reconnect attempt {failures} in {} s",
-                delay.as_secs()
-            ));
-            tokio::select! {
-                () = sleep(delay) => {}
-                _ = self.commands.recv() => {
-                    self.mark_disconnecting();
-                    return Final::Disconnected;
+            } else {
+                let delay = BACKOFF[failures.min(BACKOFF.len() - 1)];
+                failures += 1;
+                self.note(&format!(
+                    "reconnect attempt {failures} in {} s",
+                    delay.as_secs()
+                ));
+                tokio::select! {
+                    () = sleep(delay) => {}
+                    _ = self.commands.recv() => {
+                        self.mark_disconnecting();
+                        return Final::Disconnected;
+                    }
                 }
             }
+            match self.wait_for_network().await {
+                Ok(Network::Recovered) => failures = 0,
+                Ok(Network::Ready) => {}
+                Err(outcome) => return outcome,
+            }
         }
+    }
+
+    fn has_route(&self, endpoint: SocketAddr) -> bool {
+        let other_family = if endpoint.is_ipv4() {
+            IPV6_PROBE
+        } else {
+            IPV4_PROBE
+        };
+        self.state.egress.local_ip(endpoint).is_ok()
+            || self.state.egress.local_ip(other_family).is_ok()
+    }
+
+    async fn wait_for_network(&mut self) -> Result<Network, Final> {
+        let Some(endpoint) = self.last_endpoint else {
+            return Ok(Network::Ready);
+        };
+        if self.has_route(endpoint) {
+            return Ok(Network::Ready);
+        }
+        self.note("network unreachable, waiting for the network");
+        self.state
+            .update(&self.stored.id, ConnectionState::Connecting, |status| {
+                status.error = Some(ErrorBody::new(ErrorCode::Server, "network is unreachable"));
+            });
+        loop {
+            tokio::select! {
+                () = sleep(PROBE_INTERVAL) => {}
+                _ = self.commands.recv() => {
+                    self.mark_disconnecting();
+                    return Err(Final::Disconnected);
+                }
+            }
+            if self.has_route(endpoint) {
+                break;
+            }
+        }
+        self.note("network is back");
+        self.state
+            .update(&self.stored.id, ConnectionState::Connecting, |_| {});
+        Ok(Network::Recovered)
     }
 
     fn note(&self, text: &str) {
@@ -613,6 +671,7 @@ impl Session {
         let mut watch: Option<EgressWatch> = None;
         let mut next_probe = Instant::now();
         let mut last_stats: Option<Instant> = None;
+        let mut exit_reason: Option<String> = None;
         let outcome = loop {
             tokio::select! {
                 _ = self.commands.recv() => break Attempt::Stopped,
@@ -621,6 +680,7 @@ impl Session {
                         connected = true;
                         watch = EgressWatch::new(remote.as_deref());
                         if let Some(watch) = &mut watch {
+                            self.last_endpoint = Some(watch.endpoint);
                             let _ = watch.check(self.state.egress.as_ref());
                         }
                         next_probe = Instant::now() + PROBE_INTERVAL;
@@ -651,16 +711,23 @@ impl Session {
                         }
                     }
                     Some(TunnelEvent::Handshake(at)) => self.state.record_handshake(&id, at),
-                    Some(TunnelEvent::State { .. }) => {}
+                    Some(TunnelEvent::State { name, reason, .. }) => {
+                        if name == "EXITING" {
+                            exit_reason = reason;
+                        }
+                    }
                     Some(TunnelEvent::AuthFailed) => break Attempt::AuthFailed,
                     Some(TunnelEvent::Fatal(message)) => {
                         break self.dropped(connected, format!("tunnel process failed: {message}"));
                     }
                     Some(TunnelEvent::Exited(code)) => {
-                        let reason = code.map_or_else(
-                            || "tunnel process exited".to_owned(),
-                            |code| format!("tunnel process exited with status {code}"),
-                        );
+                        let reason = match (&exit_reason, code) {
+                            (Some(reason), _) => format!("tunnel process exited ({reason})"),
+                            (None, Some(code)) => {
+                                format!("tunnel process exited with status {code}")
+                            }
+                            (None, None) => "tunnel process exited".to_owned(),
+                        };
                         break self.dropped(connected, reason);
                     }
                     None => break self.dropped(connected, "tunnel process exited".to_owned()),
@@ -1514,6 +1581,141 @@ mod tests {
         }
         rig.until(ConnectionState::Connecting).await;
         rig.launches.recv().await.unwrap();
+    }
+
+    async fn has_line(rig: &Rig, text: &str) -> bool {
+        rig.session_log()
+            .await
+            .1
+            .iter()
+            .any(|line| line.text == text)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn exit_message_carries_the_exiting_reason() {
+        let mut rig = Rig::new(&[]);
+        let process = rig.connected(A).await;
+        process
+            .send(TunnelEvent::State {
+                name: "EXITING".into(),
+                reason: Some("network-unreachable".into()),
+                tunnel_ip: None,
+                remote: None,
+            })
+            .await;
+        process.send(TunnelEvent::Exited(Some(0))).await;
+        rig.until(ConnectionState::Connecting).await;
+        assert!(has_line(&rig, "tunnel process exited (network-unreachable)").await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn exit_without_exiting_state_keeps_the_status_text() {
+        let mut rig = Rig::new(&[]);
+        let process = rig.connected(A).await;
+        process.send(TunnelEvent::Exited(Some(1))).await;
+        rig.until(ConnectionState::Connecting).await;
+        assert!(has_line(&rig, "tunnel process exited with status 1").await);
+    }
+
+    async fn dropped_while_offline(rig: &mut Rig) {
+        let process = rig.connected(A).await;
+        rig.egress.set_down(true);
+        process.send(TunnelEvent::Exited(Some(1))).await;
+        rig.until(ConnectionState::Connecting).await;
+        quiet_for(BACKOFF[0] + PROBE_INTERVAL * 6).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unreachable_network_waits_without_launching() {
+        let mut rig = Rig::new(&[]);
+        dropped_while_offline(&mut rig).await;
+        assert!(rig.launches.try_recv().is_err());
+        let status = rig.status(A);
+        assert_eq!(status.state, ConnectionState::Connecting);
+        let error = status.error.unwrap();
+        assert_eq!(error.code, ErrorCode::Server);
+        assert_eq!(error.message, "network is unreachable");
+        assert_eq!(
+            rig.next_state().await,
+            (ConnectionState::Connecting, Some(error))
+        );
+        let (_, lines) = rig.session_log().await;
+        let waits = lines
+            .iter()
+            .filter(|line| line.text == "network unreachable, waiting for the network")
+            .count();
+        assert_eq!(waits, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn network_return_starts_an_attempt_within_one_probe() {
+        let mut rig = Rig::new(&[]);
+        dropped_while_offline(&mut rig).await;
+        rig.egress.set_down(false);
+        let back = Instant::now();
+        let process = rig.launches.recv().await.unwrap();
+        assert!(back.elapsed() <= PROBE_INTERVAL);
+        assert!(has_line(&rig, "network is back").await);
+        assert_eq!(rig.status(A).error, None);
+        assert!(rig.next_state().await.1.is_some());
+        assert_eq!(rig.next_state().await, (ConnectionState::Connecting, None));
+        process.send(connected()).await;
+        rig.until(ConnectionState::Connected).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn recovery_resets_the_backoff() {
+        let mut rig = Rig::new(&[]);
+        dropped_while_offline(&mut rig).await;
+        rig.egress.set_down(false);
+        let process = rig.launches.recv().await.unwrap();
+        process.send(TunnelEvent::Exited(Some(1))).await;
+        let failed = Instant::now();
+        rig.launches.recv().await.unwrap();
+        let waited = failed.elapsed();
+        assert!(waited >= BACKOFF[0] && waited < BACKOFF[1]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn route_loss_while_connected_waits_without_launching() {
+        let mut rig = Rig::new(&[]);
+        let process = rig.connected(A).await;
+        rig.egress.set_down(true);
+        rig.until(ConnectionState::Connecting).await;
+        assert!(process.stopped());
+        quiet_for(PROBE_INTERVAL * 6).await;
+        assert!(rig.launches.try_recv().is_err());
+        let error = rig.status(A).error.unwrap();
+        assert_eq!(error.message, "network is unreachable");
+        let (_, lines) = rig.session_log().await;
+        let waits = lines
+            .iter()
+            .filter(|line| line.text == "network unreachable, waiting for the network")
+            .count();
+        assert_eq!(waits, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn route_in_the_other_family_counts_as_network() {
+        let mut rig = Rig::new(&[]);
+        let process = rig.connected(A).await;
+        rig.egress.set_down_v4(true);
+        process.send(TunnelEvent::Exited(Some(1))).await;
+        rig.until(ConnectionState::Connecting).await;
+        let dropped = Instant::now();
+        rig.launches.recv().await.unwrap();
+        assert!(dropped.elapsed() < BACKOFF[1]);
+        assert!(!has_line(&rig, "network unreachable, waiting for the network").await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disconnect_while_waiting_for_the_network_ends_disconnected() {
+        let mut rig = Rig::new(&[]);
+        dropped_while_offline(&mut rig).await;
+        assert_eq!(rig.disconnect(A).await, Outcome::Result(Response::Ok));
+        rig.until(ConnectionState::Disconnected).await;
+        quiet_for(Duration::from_secs(60)).await;
+        assert!(rig.idle());
     }
 
     #[tokio::test(start_paused = true)]

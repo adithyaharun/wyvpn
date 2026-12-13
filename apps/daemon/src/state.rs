@@ -188,7 +188,11 @@ impl State {
     }
 
     pub fn log(self: &Arc<Self>, source: LogSource, text: &str) {
-        if !self.log_buffer().push(source, text) {
+        let Some(line) = crate::log::clean(text) else {
+            return;
+        };
+        tracing::info!(target: "wyvpnd::session", ?source, "{}", line.as_str());
+        if !self.log_buffer().push_clean(source, line) {
             return;
         }
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -310,10 +314,11 @@ impl State {
                 status: ConnectionStatus::disconnected(id),
             });
             let previous = entry.status.state;
-            entry.status.error = None;
+            let previous_error = entry.status.error.take();
             apply(&mut entry.status);
             entry.status.state = state;
-            (previous != state, entry.status.error.clone())
+            let changed = previous != state || previous_error != entry.status.error;
+            (changed, entry.status.error.clone())
         };
         changed.then(|| Event::StateChanged {
             profile_id: id.to_owned(),
@@ -363,6 +368,40 @@ mod tests {
             events.try_recv().unwrap(),
             Event::StateChanged { ref profile_id, state: ConnectionState::Disconnected, .. } if profile_id == "a"
         ));
+    }
+
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn session_lines_reach_tracing_after_redaction() {
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let state = Arc::new(State::new(MemoryProfiles::default()));
+
+        tracing::subscriber::with_default(subscriber, || {
+            state.log(LogSource::Tunnel, "auth-token secret-value");
+        });
+
+        let output = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        assert!(output.contains("wyvpnd::session"));
+        assert!(output.contains("auth-token [redacted]"));
+        assert!(!output.contains("secret-value"));
     }
 
     fn state_with_stored() -> (State, StoredProfile) {

@@ -48,6 +48,7 @@ windows-service = "0.8"
 security-framework-sys = "2"
 core-foundation-sys = "0.8"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-appender = "0.2"
 
 [profile.dev]
 debug = "line-tables-only"

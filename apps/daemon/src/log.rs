@@ -26,14 +26,12 @@ impl SessionLog {
         self.published = 0;
     }
 
+    #[cfg(test)]
     pub fn push(&mut self, source: LogSource, text: &str) -> bool {
-        let text: String = redact(without_control(text).trim_end())
-            .chars()
-            .take(MAX_LINE_CHARS)
-            .collect();
-        if text.trim().is_empty() {
-            return false;
-        }
+        clean(text).is_some_and(|line| self.push_clean(source, line))
+    }
+
+    pub fn push_clean(&mut self, source: LogSource, line: CleanLine) -> bool {
         if self.lines.len() == CAPACITY {
             self.lines.pop_front();
         }
@@ -41,7 +39,7 @@ impl SessionLog {
             seq: self.next_seq,
             at_ms: now_ms(),
             source,
-            text,
+            text: line.0,
         });
         self.next_seq += 1;
         !std::mem::replace(&mut self.flush_scheduled, true)
@@ -68,6 +66,22 @@ impl SessionLog {
     }
 }
 
+pub struct CleanLine(String);
+
+impl CleanLine {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+pub fn clean(text: &str) -> Option<CleanLine> {
+    let text: String = redact(without_control(text).trim_end())
+        .chars()
+        .take(MAX_LINE_CHARS)
+        .collect();
+    (!text.trim().is_empty()).then_some(CleanLine(text))
+}
+
 pub fn without_control(message: &str) -> String {
     message
         .chars()
@@ -87,7 +101,7 @@ fn is_word(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-pub fn redact(text: &str) -> String {
+fn redact(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     let mut out = String::with_capacity(text.len());
@@ -120,6 +134,11 @@ pub fn redact(text: &str) -> String {
             i += key.len();
             continue;
         }
+        let (start, end) = if *key == "password" {
+            quoted_secret_after_realm(bytes, start, end).unwrap_or((start, end))
+        } else {
+            (start, end)
+        };
         out.push_str(&text[copied..start]);
         out.push_str(REDACTED);
         copied = end;
@@ -127,6 +146,23 @@ pub fn redact(text: &str) -> String {
     }
     out.push_str(&text[copied..]);
     out
+}
+
+fn is_quote(byte: Option<&u8>) -> bool {
+    matches!(byte, Some(b'"' | b'\''))
+}
+
+// Management form `password "<realm>" "<secret>"`: the first quoted token is only the realm.
+fn quoted_secret_after_realm(bytes: &[u8], start: usize, end: usize) -> Option<(usize, usize)> {
+    if !is_quote(bytes.get(start)) {
+        return None;
+    }
+    let next = end
+        + bytes[end..]
+            .iter()
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .count();
+    is_quote(bytes.get(next)).then(|| (next, value_end(bytes, next)))
 }
 
 fn value_end(bytes: &[u8], start: usize) -> usize {
@@ -200,6 +236,11 @@ mod tests {
             ("auth-token abc", "auth-token [redacted]"),
             ("auth-token-user YWRtaW4=", "auth-token-user [redacted]"),
             ("password hunter2", "password [redacted]"),
+            (
+                r#"password "Auth" "hunter 2""#,
+                r#"password "Auth" [redacted]"#,
+            ),
+            (r#"password "hunter2""#, "password [redacted]"),
             ("Password=hunter2 next", "Password=[redacted] next"),
             ("password: \"a b\" tail", "password: [redacted] tail"),
             (

@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::fmt::Write;
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 use wyvpn_core::auth::password_for;
@@ -63,10 +63,32 @@ pub async fn dispatch(state: &Arc<State>, peer: &Peer, request: Request) -> Outc
     }
 }
 
+const MISMATCH_LOG_INTERVAL: Duration = Duration::from_secs(60);
+const MAX_CLIENT_VERSION_CHARS: usize = 64;
+
+static LAST_MISMATCH_LOG: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn mismatch_log_due(last: &Mutex<Option<Instant>>, now: Instant) -> bool {
+    let Ok(mut last) = last.lock() else {
+        return false;
+    };
+    if last.is_some_and(|at| now.duration_since(at) < MISMATCH_LOG_INTERVAL) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
 fn hello(client_version: &str, protocol: u32) -> Response {
-    if protocol != wyvpn_ipc::PROTOCOL_VERSION {
+    if protocol != wyvpn_ipc::PROTOCOL_VERSION
+        && mismatch_log_due(&LAST_MISMATCH_LOG, Instant::now())
+    {
+        let shown: String = client_version
+            .chars()
+            .take(MAX_CLIENT_VERSION_CHARS)
+            .collect();
         tracing::warn!(
-            client_version,
+            client_version = shown.as_str(),
             client_protocol = protocol,
             protocol = wyvpn_ipc::PROTOCOL_VERSION,
             "client speaks a different protocol"
@@ -520,6 +542,15 @@ mod tests {
 
     const ADMIN: Peer = Peer::Fixed { admin: true };
     const USER: Peer = Peer::Fixed { admin: false };
+
+    #[test]
+    fn protocol_mismatch_is_logged_at_most_once_a_minute() {
+        let last = Mutex::new(None);
+        let start = Instant::now();
+        assert!(mismatch_log_due(&last, start));
+        assert!(!mismatch_log_due(&last, start + Duration::from_secs(59)));
+        assert!(mismatch_log_due(&last, start + MISMATCH_LOG_INTERVAL));
+    }
 
     #[tokio::test]
     async fn hello_reports_daemon_versions() {

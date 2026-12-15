@@ -14,8 +14,10 @@ use wyvpn_desktop_core::updater::feed;
 use wyvpn_desktop_core::updater::schedule;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use wyvpn_desktop_core::updater::session;
-use wyvpn_desktop_core::updater::state::{self, Machine, Rejected};
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+use wyvpn_desktop_core::updater::state;
 pub use wyvpn_desktop_core::updater::state::{Event, Found, Offer, UpdateState};
+use wyvpn_desktop_core::updater::state::{Machine, Rejected};
 
 pub const UPDATE_CHANNEL: &str = "app://update";
 pub const PROMPT_CHANNEL: &str = "app://update-prompt";

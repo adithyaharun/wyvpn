@@ -12,7 +12,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use wyvpn_ipc::{ConnectionState, ConnectionStatus, Event, ProfileSummary, Request};
 
 use crate::autoconnect::{self, Decision};
-use crate::bridge::{Bridge, BridgeMsg, DaemonAvailability, EventConfig};
+use crate::bridge::{Bridge, BridgeMsg, DaemonAvailability, EventConfig, refreshes_profiles};
 use crate::chrome;
 use crate::client::ClientError;
 use crate::error::sanitize;
@@ -676,10 +676,6 @@ fn emit_changes(
     if let Some(statuses) = statuses {
         let _ = app.emit(STATUSES_CHANNEL, &statuses);
     }
-}
-
-pub fn refreshes_profiles(msg: &BridgeMsg) -> bool {
-    matches!(msg, BridgeMsg::Event(Event::ProfilesChanged))
 }
 
 pub fn start_visible(tray_ok: bool, autostarted: bool, approval_pending: bool) -> bool {

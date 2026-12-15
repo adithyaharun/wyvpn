@@ -6,7 +6,7 @@ use crate::bridge::{BridgeMsg, DaemonAvailability};
 use crate::client::Mismatch;
 use crate::error::sanitize;
 use crate::service::ServiceStatus;
-use crate::updater::UpdateState;
+use crate::updater::state::UpdateState;
 
 pub const COPY_TUNNEL_IP: &str = "copy_tunnel_ip";
 pub const APPROVE_SERVICE: &str = "approve_service";
@@ -595,8 +595,8 @@ mod tests {
     }
 
     fn offer(installable: bool) -> UpdateState {
-        UpdateState::Available(crate::updater::Offer::new(
-            crate::updater::Found {
+        UpdateState::Available(crate::updater::state::Offer::new(
+            crate::updater::state::Found {
                 version: "0.2.0".into(),
                 notes: None,
                 date: None,

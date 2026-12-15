@@ -1,21 +1,15 @@
 mod about;
-mod autoconnect;
-mod bridge;
 mod chrome;
-mod client;
 mod commands;
-mod error;
-mod files;
 #[cfg(target_os = "macos")]
 mod maintenance;
-mod model;
-mod notifications;
-mod retry;
-mod service;
-mod settings;
 mod shell;
 mod tray;
 mod updater;
+
+use wyvpn_desktop_core::{
+    autoconnect, bridge, client, error, files, model, notifications, retry, service, settings,
+};
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

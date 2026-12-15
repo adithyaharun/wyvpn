@@ -1,10 +1,3 @@
-#[cfg(any(target_os = "linux", test))]
-mod linux;
-mod schedule;
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
-mod session;
-mod state;
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -16,8 +9,13 @@ use crate::error::CmdError;
 use crate::notifications::Notification;
 use crate::shell::{self, Ctx, WindowRequest};
 
-pub use state::{Event, Found, Offer, UpdateState};
-use state::{Machine, Rejected};
+#[cfg(any(target_os = "linux", test))]
+use wyvpn_desktop_core::updater::feed;
+use wyvpn_desktop_core::updater::schedule;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use wyvpn_desktop_core::updater::session;
+use wyvpn_desktop_core::updater::state::{self, Machine, Rejected};
+pub use wyvpn_desktop_core::updater::state::{Event, Found, Offer, UpdateState};
 
 pub const UPDATE_CHANNEL: &str = "app://update";
 pub const PROMPT_CHANNEL: &str = "app://update-prompt";
@@ -300,12 +298,12 @@ const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 #[cfg(target_os = "linux")]
 async fn lookup(app: &AppHandle) -> Result<Option<(Found, Pending)>, String> {
     let config = app.config().plugins.0.get("updater");
-    let url = linux::endpoint(config)?;
-    let body = tokio::time::timeout(CHECK_TIMEOUT, linux::fetch(&url))
+    let url = feed::endpoint(config)?;
+    let body = tokio::time::timeout(CHECK_TIMEOUT, feed::fetch(&url))
         .await
         .map_err(|_| "the update server did not answer in time".to_owned())??;
     let running = app.package_info().version.to_string();
-    Ok(linux::evaluate(&body, &running)?.map(|found| (found, ())))
+    Ok(feed::evaluate(&body, &running)?.map(|found| (found, ())))
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -848,7 +846,7 @@ mod tests {
             "passive"
         );
         assert_eq!(config["plugins"]["updater"]["requireSignedVersion"], true);
-        let endpoint = linux::endpoint(config["plugins"].get("updater")).unwrap();
+        let endpoint = feed::endpoint(config["plugins"].get("updater")).unwrap();
         assert_eq!(endpoint.scheme(), "https");
     }
 

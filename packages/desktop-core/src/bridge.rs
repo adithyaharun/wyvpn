@@ -334,6 +334,10 @@ async fn pump(
     }
 }
 
+pub fn refreshes_profiles(msg: &BridgeMsg) -> bool {
+    matches!(msg, BridgeMsg::Event(Event::ProfilesChanged))
+}
+
 #[cfg(test)]
 mod ready_tests {
     use super::*;
@@ -764,7 +768,7 @@ mod tests {
         while !(changed && logged) {
             match next(&mut rx).await {
                 BridgeMsg::Event(Event::ProfilesChanged) => {
-                    assert!(crate::shell::refreshes_profiles(&BridgeMsg::Event(
+                    assert!(refreshes_profiles(&BridgeMsg::Event(
                         Event::ProfilesChanged
                     )));
                     changed = true;

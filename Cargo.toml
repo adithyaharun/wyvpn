@@ -12,6 +12,7 @@ repository = "https://github.com/adithyaharun/wyvpn"
 
 [workspace.dependencies]
 wyvpn-core = { path = "packages/core" }
+wyvpn-desktop-core = { path = "packages/desktop-core" }
 wyvpn-ipc = { path = "packages/ipc" }
 
 anyhow = "1"

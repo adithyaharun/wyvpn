@@ -70,6 +70,59 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
+  native-spike:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Linux GPUI build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libvulkan-dev
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: apps/desktop-native
+      - if: runner.os == 'Linux'
+        run: cargo fmt --check
+        working-directory: apps/desktop-native
+      - run: cargo clippy --all-targets --locked -- -D warnings
+        working-directory: apps/desktop-native
+      - run: cargo test --locked
+        working-directory: apps/desktop-native
+      - name: Cold release build
+        run: |
+          start=$(date +%s)
+          CARGO_TARGET_DIR=target-cold cargo build --release --locked --manifest-path apps/desktop-native/Cargo.toml
+          seconds=$(( $(date +%s) - start ))
+          bin=target-cold/release/wyvpn-native
+          [ -f "$bin.exe" ] && bin="$bin.exe"
+          kib=$(( $(wc -c < "$bin") / 1024 ))
+          {
+            echo "| OS | Cold build | Binary |"
+            echo "|---|---|---|"
+            echo "| ${{ runner.os }} | ${seconds} s | ${kib} KiB |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "SPIKE_BIN=$bin" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-spike-${{ runner.os }}
+          path: ${{ env.SPIKE_BIN }}
+          retention-days: 7
+
   scripts:
     runs-on: ubuntu-22.04
     steps:

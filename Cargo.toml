@@ -2,6 +2,7 @@
 resolver = "3"
 members = ["apps/cli", "apps/daemon", "apps/desktop/src-tauri", "packages/*"]
 default-members = ["apps/cli", "apps/daemon", "packages/*"]
+exclude = ["apps/desktop-native"]
 
 [workspace.package]
 version = "0.1.3"

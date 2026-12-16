@@ -4,7 +4,7 @@ use gpui_kit::{
     px, size,
 };
 #[cfg(target_os = "windows")]
-use gpui_kit::{InteractiveElement, Styled, div, prelude::*};
+use gpui_kit::{InteractiveElement, Styled, div};
 
 pub const WINDOW_SIZE: (f32, f32) = (380., 560.);
 

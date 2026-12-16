@@ -1,85 +1,14 @@
-use gpui_kit::base::v_flex;
 use gpui_kit::component::TitleBar;
-use gpui_kit::component::button::Button;
 use gpui_kit::{
-    ActivationPolicy, App, Bounds, Context, IntoElement, ParentElement, Render, SharedString,
-    Styled, SystemNotification, TestSupportExt, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, point, prelude::*, px, size,
+    App, Bounds, IntoElement, ParentElement, TitlebarOptions, WindowBounds, WindowOptions, point,
+    px, size,
 };
+#[cfg(target_os = "windows")]
+use gpui_kit::{InteractiveElement, Styled, div, prelude::*};
 
 pub const WINDOW_SIZE: (f32, f32) = (380., 560.);
 
-#[derive(Default)]
-pub struct Spike {
-    pub clicks: u32,
-    pub ticks: u32,
-    pub dock_hidden: bool,
-}
-
-impl Spike {
-    pub fn clicked_text(&self) -> SharedString {
-        format!("Clicked {} times", self.clicks).into()
-    }
-}
-
-impl Render for Spike {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let clicked = self.clicked_text();
-        let ticks: SharedString = format!("Tokio ticks: {}", self.ticks).into();
-        v_flex().size_full().child(title_bar()).child(
-            v_flex()
-                .p_4()
-                .gap_3()
-                .child(
-                    div()
-                        .id("clicked")
-                        .test_support()
-                        .aria_label(clicked.clone())
-                        .child(clicked),
-                )
-                .child(div().child(ticks))
-                .child(Button::new("click").label("Click").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.clicks += 1;
-                        cx.notify();
-                    },
-                )))
-                .child(
-                    Button::new("notify")
-                        .label("Send notification")
-                        .on_click(|_, _, cx| notify(cx)),
-                )
-                .when(cfg!(target_os = "macos"), |this| {
-                    this.child(
-                        Button::new("dock")
-                            .label("Toggle Dock icon")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.dock_hidden = !this.dock_hidden;
-                                cx.set_activation_policy(if this.dock_hidden {
-                                    ActivationPolicy::Accessory
-                                } else {
-                                    ActivationPolicy::Regular
-                                });
-                                if !this.dock_hidden {
-                                    cx.activate(true);
-                                }
-                            })),
-                    )
-                }),
-        )
-    }
-}
-
-fn notify(cx: &mut App) {
-    cx.show_system_notification(SystemNotification {
-        tag: "spike".into(),
-        title: "WyVPN".into(),
-        body: "Notification from the native spike".into(),
-        actions: Vec::new(),
-    });
-}
-
-fn title_bar() -> impl IntoElement {
+pub fn title_bar() -> impl IntoElement {
     let bar = TitleBar::new()
         .window_controls(cfg!(target_os = "linux"))
         .child("WyVPN");

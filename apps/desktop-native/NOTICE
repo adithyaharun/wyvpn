@@ -1,0 +1,2 @@
+src/runtime.rs is adapted from gpui_tokio, Copyright Zed Industries, Inc., licensed under the Apache License, Version 2.0.
+The Apache License, Version 2.0 text is in LICENSE-APACHE.

@@ -1,4 +1,5 @@
 /target/
+/apps/desktop-native/target/
 .DS_Store
 node_modules/
 /.secrets/

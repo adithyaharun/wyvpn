@@ -1,21 +1,23 @@
 mod tray;
 
-use gpui_kit::{App, AppContext as _, QuitMode, TaskExt};
+use gpui_kit::{App, QuitMode};
 use tokio::sync::mpsc::unbounded_channel;
-use wyvpn_app_native::app::{self, AppState};
+use wyvpn_app_native::app;
 use wyvpn_app_native::icons::AppAssets;
-use wyvpn_app_native::root::MainView;
-use wyvpn_app_native::{events, motion, runtime, theme, view};
+use wyvpn_app_native::single_instance::{self, Acquired, Endpoint};
+use wyvpn_app_native::{events, runtime, shell, theme};
 use wyvpn_desktop_core::settings::Settings;
 
 use tray::TrayCommand;
 
 fn main() {
+    let instance = claim_instance();
+    let autostarted = shell::is_autostart(std::env::args_os().skip(1));
     let application = gpui_kit::application()
         .with_assets(AppAssets)
         .with_quit_mode(QuitMode::Explicit);
-    application.on_reopen(open_main_window);
-    application.run(|cx| {
+    application.on_reopen(shell::show_main);
+    application.run(move |cx| {
         gpui_kit::init(cx);
         runtime::init(cx);
         theme::init(cx);
@@ -26,43 +28,47 @@ fn main() {
             .unwrap_or_default();
         let state = app::build(wyvpn_ipc::socket_path(), settings, cx);
         events::start(&state.controller, cx);
-        start_tray(cx);
-        open_main_window(cx);
+        let tray = start_tray(cx);
+        shell::init(tray, cx);
+        #[cfg(target_os = "macos")]
+        wyvpn_app_native::menus::install(cx);
+        if let Some(instance) = instance {
+            single_instance::forward(instance, cx).detach();
+        }
+        shell::start(autostarted, cx);
     });
 }
 
-fn open_main_window(cx: &mut App) {
-    let Some(state) = cx.try_global::<AppState>().cloned() else {
-        return;
+fn claim_instance() -> Option<single_instance::Instance> {
+    let endpoint = match Endpoint::current() {
+        Ok(endpoint) => endpoint,
+        Err(error) => {
+            eprintln!("single instance unavailable: {error}");
+            return None;
+        }
     };
-    cx.activate(true);
-    if let Some(window) = cx.windows().into_iter().next() {
-        let _ = window.update(cx, |_, window, _| window.activate_window());
-        return;
+    match single_instance::acquire(&endpoint, single_instance::grant_foreground) {
+        Acquired::Primary(instance) => Some(instance),
+        Acquired::Standalone => None,
+        Acquired::Notified => std::process::exit(0),
+        Acquired::Unreachable => std::process::exit(1),
     }
-    motion::refresh(cx);
-    let options = view::window_options(cx);
-    gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| MainView::new(state.store, state.toasts, state.controller, window, cx))
-    })
-    .detach_and_log_err(cx);
 }
 
-fn start_tray(cx: &mut App) {
+fn start_tray(cx: &mut App) -> bool {
     let (tx, mut rx) = unbounded_channel();
     let tray = match tray::spawn(tx) {
         Ok(tray) => tray,
         Err(error) => {
             eprintln!("tray unavailable: {error}");
-            cx.set_quit_mode(QuitMode::LastWindowClosed);
-            return;
+            return false;
         }
     };
     cx.spawn(async move |cx| {
         let tray = tray;
         while let Some(command) = rx.recv().await {
             match command {
-                TrayCommand::Show => cx.update(open_main_window),
+                TrayCommand::Show => cx.update(shell::show_main),
                 TrayCommand::Quit => break,
             }
         }
@@ -70,4 +76,5 @@ fn start_tray(cx: &mut App) {
         cx.update(|cx| cx.quit());
     })
     .detach();
+    true
 }

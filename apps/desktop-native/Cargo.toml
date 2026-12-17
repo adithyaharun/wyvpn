@@ -16,7 +16,8 @@ path = "src/main.rs"
 
 [dependencies]
 gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+interprocess = { version = "2", default-features = false, features = ["tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "io-util", "net", "macros"] }
 wyvpn-desktop-core = { path = "../../packages/desktop-core" }
 wyvpn-ipc = { path = "../../packages/ipc" }
 
@@ -27,10 +28,16 @@ gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pr
 tray-icon = { version = "0.28", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWorkspace", "NSAccessibility"] }
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSAttributedString", "NSDictionary", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSResponder", "NSWindow", "NSWorkspace", "NSAccessibility"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+widestring = "1"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 tokio = { version = "1", features = ["process"] }

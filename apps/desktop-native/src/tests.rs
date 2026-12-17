@@ -3,12 +3,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::base::Root;
-use gpui_kit::component::{ActiveTheme as _, Theme};
+use gpui_kit::component::{ActiveTheme as _, InteractiveElementExt as _, Theme};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AnyView, AppContext as _, AssetSource as _, Context, Decorations, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestAppContext, TestSupportExt as _, Window, WindowAppearance, div, px, size,
+    Styled as _, TestAppContext, TestSupportExt as _, Tiling, Window, WindowAppearance,
+    WindowDecorations, div, px, size,
 };
 use tokio::sync::mpsc::unbounded_channel;
 use wyvpn_desktop_core::bridge::{BridgeMsg, DaemonAvailability};
@@ -21,8 +22,10 @@ use crate::app::{self, AppState};
 use crate::error_boundary::ErrorBoundary;
 use crate::icons::{AppAssets, USED};
 use crate::root::MainView;
+use crate::shell::{self, UpdatePromptOutcome, WindowRequest};
+use crate::single_instance::{self, Startup, TestEndpoint};
 use crate::theme::{self, FONT_SIZE, Tokens};
-use crate::view::WINDOW_SIZE;
+use crate::view::{self, WINDOW_SIZE};
 use crate::{events, motion, runtime};
 
 fn setup(cx: &mut TestAppContext) -> AppState {
@@ -529,4 +532,267 @@ fn settings_live_next_to_the_tauri_config() {
     assert!(path.ends_with("com.aprdth.wyvpn.app/settings.json"));
     assert!(!path.starts_with("relative"));
     assert!(app::settings_path(|_| None).is_none());
+}
+
+fn window_count(cx: &mut TestAppContext) -> usize {
+    cx.update(|cx| cx.windows().len())
+}
+
+fn main_view_requests(cx: &mut TestAppContext) -> Vec<WindowRequest> {
+    let window = cx.update(|cx| cx.windows()[0]).downcast::<Root>().unwrap();
+    let view = window
+        .update(cx, |root, _, _| root.view().clone().downcast::<MainView>())
+        .unwrap()
+        .unwrap();
+    view.read_with(cx, |view, _| view.requests().to_vec())
+}
+
+#[gpui_kit::test]
+fn showing_twice_opens_one_window_and_refocuses_it(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(|cx| {
+        shell::show_main(cx);
+        shell::show_main(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(window_count(cx), 1);
+
+    cx.update(shell::show_main);
+    cx.run_until_parked();
+    assert_eq!(window_count(cx), 1);
+}
+
+#[gpui_kit::test]
+fn the_window_opens_only_on_demand(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(|cx| shell::init(true, cx));
+    cx.update(|cx| shell::start(true, cx));
+    cx.run_until_parked();
+    assert_eq!(window_count(cx), 0);
+
+    cx.update(|cx| shell::start(false, cx));
+    cx.run_until_parked();
+    assert_eq!(window_count(cx), 1);
+}
+
+#[gpui_kit::test]
+fn autostart_without_a_tray_still_opens_the_window(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(|cx| shell::init(false, cx));
+    cx.update(|cx| shell::start(true, cx));
+    cx.run_until_parked();
+    assert_eq!(window_count(cx), 1);
+}
+
+#[gpui_kit::test]
+fn window_requests_are_read_and_drained_when_the_window_opens(cx: &mut TestAppContext) {
+    setup(cx);
+    let prompt = WindowRequest::UpdatePrompt {
+        outcome: UpdatePromptOutcome::UpToDate,
+    };
+    cx.update(|cx| {
+        shell::show_main_with(WindowRequest::Licenses, cx);
+        shell::show_main_with(prompt, cx);
+    });
+    cx.run_until_parked();
+
+    assert_eq!(main_view_requests(cx), [WindowRequest::Licenses, prompt]);
+    assert!(cx.update(shell::take_window_requests).is_empty());
+}
+
+fn close_main_window(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let window = cx.windows()[0];
+        window
+            .update(cx, |_, window, _| shell::close_main(window))
+            .unwrap();
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn closing_with_a_tray_keeps_the_app_alive_and_forgets_requests(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(|cx| shell::init(true, cx));
+    cx.update(shell::show_main);
+    cx.run_until_parked();
+    assert_eq!(window_count(cx), 1);
+
+    cx.update(|cx| shell::show_main_with(WindowRequest::Licenses, cx));
+    cx.run_until_parked();
+    close_main_window(cx);
+    assert_eq!(window_count(cx), 0);
+    assert!(!cx.update(shell::quit_requested));
+    assert!(cx.update(shell::take_window_requests).is_empty());
+
+    cx.update(shell::show_main);
+    cx.run_until_parked();
+    assert_eq!(window_count(cx), 1);
+    assert!(main_view_requests(cx).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_failed_open_with_a_tray_forgets_queued_requests(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(|cx| {
+        shell::init(true, cx);
+        shell::show_main_with(WindowRequest::Licenses, cx);
+        shell::open_failed(cx);
+    });
+    assert!(cx.update(shell::take_window_requests).is_empty());
+}
+
+#[gpui_kit::test]
+fn repeated_requests_do_not_grow_the_view(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(shell::show_main);
+    cx.run_until_parked();
+    cx.update(|cx| {
+        shell::show_main_with(WindowRequest::Licenses, cx);
+        shell::show_main_with(WindowRequest::Licenses, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(main_view_requests(cx), [WindowRequest::Licenses]);
+}
+
+#[gpui_kit::test]
+fn closing_without_a_tray_quits(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(|cx| shell::init(false, cx));
+    cx.update(shell::show_main);
+    cx.run_until_parked();
+    assert!(!cx.update(shell::quit_requested));
+
+    close_main_window(cx);
+    assert!(cx.update(shell::quit_requested));
+}
+
+#[gpui_kit::test]
+fn a_request_pushed_into_an_open_window_reaches_its_view(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(shell::show_main);
+    cx.run_until_parked();
+    assert!(main_view_requests(cx).is_empty());
+
+    let prompt = WindowRequest::UpdatePrompt {
+        outcome: UpdatePromptOutcome::Failed,
+    };
+    cx.update(|cx| {
+        shell::show_main_with(WindowRequest::Licenses, cx);
+        shell::show_main_with(prompt, cx);
+    });
+    cx.run_until_parked();
+
+    assert_eq!(window_count(cx), 1);
+    assert_eq!(main_view_requests(cx), [WindowRequest::Licenses, prompt]);
+    assert!(cx.update(shell::take_window_requests).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_received_show_opens_the_main_window(cx: &mut TestAppContext) {
+    setup(cx);
+    let test = TestEndpoint::new("gpui");
+    let Startup::Primary(instance) = single_instance::start(&test.endpoint).unwrap() else {
+        panic!("expected to be the first instance");
+    };
+    cx.update(|cx| single_instance::forward(instance, cx).detach());
+    assert_eq!(window_count(cx), 0);
+
+    single_instance::notify_existing(&test.endpoint, |_| {}).unwrap();
+    wait_until(cx, |cx| window_count(cx) == 1);
+
+    single_instance::notify_existing(&test.endpoint, |_| {}).unwrap();
+    cx.executor().allow_parking();
+    std::thread::sleep(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(window_count(cx), 1);
+}
+
+struct DoubleClickHost {
+    guarded: bool,
+    zoomed: Rc<Cell<u32>>,
+}
+
+impl Render for DoubleClickHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let zoomed = self.zoomed.clone();
+        let content = if self.guarded {
+            view::toolbar_content().into_any_element()
+        } else {
+            div().size_full().into_any_element()
+        };
+        div()
+            .id("host")
+            .size_full()
+            .on_double_click(move |_, _, _| zoomed.set(zoomed.get() + 1))
+            .test_support()
+            .child(content)
+    }
+}
+
+fn double_clicks_reaching_the_bar(cx: &mut TestAppContext, guarded: bool) -> u32 {
+    cx.update(gpui_kit::init);
+    let zoomed = Rc::new(Cell::new(0));
+    let host = zoomed.clone();
+    let window = cx.open_window(size(px(200.), px(40.)), move |_, _| DoubleClickHost {
+        guarded,
+        zoomed: host,
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.double_click("host", cx);
+    })
+    .unwrap();
+    zoomed.get()
+}
+
+#[gpui_kit::test]
+fn the_toolbar_content_swallows_double_clicks(cx: &mut TestAppContext) {
+    assert_eq!(double_clicks_reaching_the_bar(cx, false), 1);
+    assert_eq!(double_clicks_reaching_the_bar(cx, true), 0);
+}
+
+#[gpui_kit::test]
+fn the_window_asks_for_server_decorations_and_a_fixed_size(cx: &mut TestAppContext) {
+    setup(cx);
+    let options = cx.update(|cx| view::window_options(cx));
+    assert_eq!(options.window_decorations, Some(WindowDecorations::Server));
+    assert!(!options.is_resizable);
+    assert!(options.app_owns_titlebar_drag);
+}
+
+#[gpui_kit::test]
+fn the_title_bar_follows_the_decorations_the_compositor_grants(cx: &mut TestAppContext) {
+    let state = setup(cx);
+    let window = open_main(cx, &state);
+    let client = Decorations::Client {
+        tiling: Tiling::default(),
+    };
+    cx.simulate_window_decorations_change(window.into(), client);
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("title-bar").is_some());
+        assert_eq!(window.window_decorations(), client);
+        assert_eq!(
+            window.try_find("close").is_some(),
+            view::draws_caption_buttons(
+                cfg!(target_os = "windows"),
+                cfg!(target_os = "linux"),
+                client
+            )
+        );
+    })
+    .unwrap();
+
+    cx.simulate_window_decorations_change(window.into(), Decorations::Server);
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.try_find("close").is_some(),
+            cfg!(target_os = "windows")
+        );
+    })
+    .unwrap();
 }

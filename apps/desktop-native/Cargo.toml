@@ -17,6 +17,8 @@ path = "src/main.rs"
 [dependencies]
 gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+wyvpn-desktop-core = { path = "../../packages/desktop-core" }
+wyvpn-ipc = { path = "../../packages/ipc" }
 
 [dev-dependencies]
 gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11", "test-support"] }
@@ -24,7 +26,14 @@ gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pr
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 tray-icon = { version = "0.28", default-features = false }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWorkspace", "NSAccessibility"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
+tokio = { version = "1", features = ["process"] }
 tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 
 [profile.dev]

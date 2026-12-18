@@ -13,6 +13,7 @@ use wyvpn_ipc::ConnectionState;
 
 use crate::controller::Controller;
 use crate::error_boundary::ErrorBoundary;
+use crate::shell::{self, WindowRequest};
 use crate::store::DaemonStore;
 use crate::theme;
 use crate::toasts::Toasts;
@@ -21,6 +22,7 @@ use crate::view::title_bar;
 pub struct MainView {
     body: Entity<ErrorBoundary>,
     toasts: Entity<Toasts>,
+    requests: Vec<WindowRequest>,
 }
 
 impl MainView {
@@ -32,6 +34,11 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> Self {
         theme::follow_appearance(window, cx);
+        // On Linux the compositor's decoration choice arrives through the appearance callback.
+        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+            .detach();
+        shell::register_view(cx.weak_entity(), cx);
+        let requests = shell::take_window_requests(cx);
         let reporter = toasts.clone();
         let body = cx.new(|cx| {
             ErrorBoundary::new(
@@ -56,16 +63,31 @@ impl MainView {
                 cx,
             )
         });
-        Self { body, toasts }
+        Self {
+            body,
+            toasts,
+            requests,
+        }
+    }
+
+    pub fn receive(&mut self, request: WindowRequest, cx: &mut Context<Self>) {
+        if !self.requests.contains(&request) {
+            self.requests.push(request);
+        }
+        cx.notify();
+    }
+
+    pub fn requests(&self) -> &[WindowRequest] {
+        &self.requests
     }
 }
 
 impl Render for MainView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .relative()
             .size_full()
-            .child(title_bar())
+            .child(title_bar(window))
             .child(div().flex_1().child(self.body.clone()))
             .child(self.toasts.clone())
     }
